@@ -236,6 +236,8 @@ private:
     void iterateTrackBuffers(Function<void(TrackBuffer&)>&&);
     void iterateTrackBuffers(Function<void(const TrackBuffer&)>&&) const;
 
+    void flushTracksThatNeedReenqueueing();
+
     bool m_hasAudio { false };
     bool m_hasVideo { false };
     bool m_isActive { false };
