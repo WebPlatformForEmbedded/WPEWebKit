@@ -761,11 +761,18 @@ Ref<MediaPromise> SourceBufferPrivate::append(Ref<SharedBuffer>&& buffer)
         if (!protectedThis || !result)
             return OperationPromise::createAndReject(!result ? result.error() : PlatformMediaError::BufferRemoved);
 
-        // Flush any tracks marked needsReenqueueing during this append (overlap detection
-        // in didReceiveSample) before the main thread reacts to bufferedChanged. The flush
-        // IPC must reach the renderer queue ahead of any subsequent play()/setRate() IPC
+        // The overlap detection in didReceiveSample() may have triggered and marked some
+        // tracks as needing reenqueueing, in which case we need to have the port handle it,
+        // either via flush or some kind of smooth switch.
+        // It is important that this is handled before the append is complete so that in case
+        // of a flush it is processed ahead ahead of any subsequent play()/setRate() IPC
         // dispatched in response to the readyState change.
-        flushTracksThatNeedReenqueueing();
+        for (auto& trackBufferPair : protectedThis->m_trackBufferMap) {
+            TrackID trackID = trackBufferPair.first;
+            TrackBuffer& trackBuffer = trackBufferPair.second;
+            if (auto contentChange = trackBuffer.takePreparedChangeInAlreadyEnqueuedContent())
+                handleChangeInAlreadyEnqueuedContent(trackID, WTFMove(contentChange).value());
+        }
 
         computeEvictionData();
 
@@ -790,6 +797,15 @@ Ref<MediaPromise> SourceBufferPrivate::append(Ref<SharedBuffer>&& buffer)
         return MediaPromise::all(promises).get();
     });
     return m_currentSourceBufferOperation.get();
+}
+
+void SourceBufferPrivate::handleChangeInAlreadyEnqueuedContent(TrackID trackID, ChangeInAlreadyEnqueuedContent)
+{
+    // The default behavior is to discard the previous set of not yet enqueued samples
+    // and to flush the renderer.
+    // Ports can override this method to perform various flushless smooth switch strategies
+    // instead, where they will continue processing a mix of old and new samples.
+    flush(trackID);
 }
 
 void SourceBufferPrivate::processPendingMediaSamples()
@@ -1191,8 +1207,10 @@ bool SourceBufferPrivate::processMediaSample(SourceBufferPrivateClient& client, 
             if (trackBuffer.highestEnqueuedPresentationTime().isValid() && currentTime < trackBuffer.highestEnqueuedPresentationTime() && (!hasAudio() || !m_shouldBypassAudioFlushOnSampleReplacement)) {
                 PlatformTimeRanges possiblyEnqueuedRanges(currentTime, trackBuffer.highestEnqueuedPresentationTime());
                 possiblyEnqueuedRanges.intersectWith(erasedRanges);
-                if (possiblyEnqueuedRanges.length())
+                if (possiblyEnqueuedRanges.length()) {
                     trackBuffer.setNeedsReenqueueing(true);
+                    trackBuffer.prepareChangeInAlreadyEnqueuedContent(dependentSamples);
+                }
             }
 
             erasedRanges.invert();

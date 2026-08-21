@@ -30,12 +30,13 @@
 
 namespace WebCore {
 
-MediaSampleGStreamer::MediaSampleGStreamer(GRefPtr<GstSample>&& sample, const FloatSize& presentationSize, TrackID trackId)
+MediaSampleGStreamer::MediaSampleGStreamer(GRefPtr<GstSample>&& sample, const FloatSize& presentationSize, TrackID trackId, std::optional<unsigned> appendNumber)
     : m_pts(MediaTime::zeroTime())
     , m_dts(MediaTime::zeroTime())
     , m_duration(MediaTime::zeroTime())
     , m_trackId(trackId)
     , m_presentationSize(presentationSize)
+    , m_appendNumber(appendNumber)
 {
     ASSERT(sample);
 
@@ -148,7 +149,7 @@ Ref<MediaSample> MediaSampleGStreamer::createNonDisplayingCopy() const
     GstStructure* info = originalInfo ? gst_structure_copy(originalInfo) : nullptr;
     GRefPtr<GstSample> sample = adoptGRef(gst_sample_new(buffer, caps, segment, info));
 
-    return adoptRef(*new MediaSampleGStreamer(WTFMove(sample), m_presentationSize, m_trackId));
+    return adoptRef(*new MediaSampleGStreamer(WTFMove(sample), m_presentationSize, m_trackId, m_appendNumber));
 }
 
 void MediaSampleGStreamer::dump(PrintStream& out) const
@@ -172,7 +173,10 @@ void MediaSampleGStreamer::dump(PrintStream& out) const
     if (flags() & ~(MediaSample::IsSync | MediaSample::IsNonDisplaying | MediaSample::HasAlpha))
         appendFlag("unknown-flag");
 
-    out.print("), trackId(", trackID(), "), presentationSize(", presentationSize().width(), "x", presentationSize().height(), ")}");
+    out.print("), trackId(", trackID(), "), ");
+    if (m_appendNumber.has_value())
+        out.print("append(", m_appendNumber.value(), "), ");
+    out.print("presentationSize(", presentationSize().width(), "x", presentationSize().height(), ")}");
 }
 
 } // namespace WebCore.

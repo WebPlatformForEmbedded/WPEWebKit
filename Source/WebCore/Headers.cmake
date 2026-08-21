@@ -1925,6 +1925,7 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     platform/graphics/BitmapImage.h
     platform/graphics/ByteArrayPixelBuffer.h
     platform/graphics/CachedSubimage.h
+    platform/graphics/ChangeInAlreadyEnqueuedContent.h
     platform/graphics/Color.h
     platform/graphics/ColorComponents.h
     platform/graphics/ColorConversion.h
@@ -2106,6 +2107,7 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     platform/graphics/ShareableBitmap.h
     platform/graphics/ShareableBitmapHandle.h
     platform/graphics/ShouldLocalizeAxisNames.h
+    platform/graphics/SmoothSwitchOnGOP.h
     platform/graphics/SourceBrush.h
     platform/graphics/SourceBrushLogicalGradient.h
     platform/graphics/SourceBufferPrivate.h

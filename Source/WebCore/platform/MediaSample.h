@@ -75,6 +75,7 @@ public:
     virtual MediaTime decodeTime() const = 0;
     virtual MediaTime duration() const = 0;
     virtual TrackID trackID() const = 0;
+    virtual MediaTime presentationEndTime() const { return presentationTime() + duration(); }
     virtual size_t sizeInBytes() const = 0;
     virtual FloatSize presentationSize() const = 0;
     virtual void offsetTimestampsBy(const MediaTime&) = 0;

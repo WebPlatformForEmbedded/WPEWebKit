@@ -67,6 +67,7 @@ public:
     void removedFromMediaSource() final;
 
     void flush(TrackID) final;
+    void handleChangeInAlreadyEnqueuedContent(TrackID, ChangeInAlreadyEnqueuedContent) final;
     void enqueueSample(Ref<MediaSample>&&, TrackID) final;
     void allSamplesInTrackEnqueued(TrackID) final;
     bool isReadyForMoreSamples(TrackID) final;
@@ -104,6 +105,7 @@ private:
     friend class AppendPipeline;
 
     SourceBufferPrivateGStreamer(MediaSourcePrivateGStreamer&, const ContentType&, MediaPlayerPrivateGStreamerMSE&);
+    RefPtr<MediaPlayerPrivateGStreamerMSE> player() const;
 
     void notifyClientWhenReadyForMoreSamples(TrackID) override;
 

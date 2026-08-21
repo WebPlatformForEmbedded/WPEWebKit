@@ -389,6 +389,55 @@ void TrackBuffer::clearSamples()
     m_buffered = PlatformTimeRanges();
 }
 
+void TrackBuffer::prepareChangeInAlreadyEnqueuedContent(const DecodeOrderSampleMap::MapType& erasedSamples)
+{
+    // If nothing has been enqueued it makes no sense to call this method.
+    ASSERT(m_lastEnqueuedDecodeKey.first.isValid());
+
+    if (m_changeInAlreadyEnqueuedContent.has_value()) {
+        DEBUG_LOG(LOGIDENTIFIER, "Nested change in content within the same append: will preserve the old samples.");
+        return;
+    }
+
+    MediaTime futureEnqueueDiscontinuityBoundary = m_enqueueDiscontinuityBoundary;
+
+    DecodeOrderSampleMap::MapType notYetEnqueuedSamples;
+    // Add any erased samples that have not been enqueued yet.
+    notYetEnqueuedSamples.insert(erasedSamples.upper_bound(m_lastEnqueuedDecodeKey), erasedSamples.end());
+
+    // Advance futureEnqueueDiscontinuityBoundary through the erased but not yet enqueued samples.
+    for (auto it = notYetEnqueuedSamples.begin(); it != notYetEnqueuedSamples.end(); ++it) {
+        Ref<MediaSample> sample = it->second;
+        if (futureEnqueueDiscontinuityBoundary.isValid() && sample->decodeTime() > futureEnqueueDiscontinuityBoundary)
+            break;
+        futureEnqueueDiscontinuityBoundary = sample->decodeTime() + sample->duration() + m_discontinuityTolerance;
+    }
+
+    // Add remaining samples from the decode queue up to the first discontinuity.
+    // Those are samples that were not erased when this function was called but may end up erased as new samples are processed
+    // and remain useful for smooth switch implementations.
+    //   |  1  |  1  |
+    //   |   2   |
+    //   ^     ^
+    //   |     `-- later sample that causes erase without prepareChangeInAlreadyEnqueuedContent()
+    //   `-- sample that causes original prepareChangeInAlreadyEnqueuedContent()
+    for (auto it = m_decodeQueue.begin(); it != m_decodeQueue.end(); ++it) {
+        Ref<MediaSample> sample = it->second;
+        if (futureEnqueueDiscontinuityBoundary.isValid() && sample->decodeTime() > futureEnqueueDiscontinuityBoundary)
+            break;
+        futureEnqueueDiscontinuityBoundary = sample->decodeTime() + sample->duration() + m_discontinuityTolerance;
+        notYetEnqueuedSamples.insert(*it);
+    }
+
+    DEBUG_LOG(LOGIDENTIFIER, "notYetEnqueuedSamples has ", notYetEnqueuedSamples.size(), " samples, with future discontinuity boundary: ", futureEnqueueDiscontinuityBoundary.toDouble(), " lastEnqueuedDecodeKey=", lastEnqueuedDecodeKey().first.toDouble());
+    m_changeInAlreadyEnqueuedContent = { notYetEnqueuedSamples, futureEnqueueDiscontinuityBoundary };
+}
+
+std::optional<ChangeInAlreadyEnqueuedContent> TrackBuffer::takePreparedChangeInAlreadyEnqueuedContent()
+{
+    return std::exchange(m_changeInAlreadyEnqueuedContent, std::nullopt);
+}
+
 void TrackBuffer::setRoundedTimestampOffset(const MediaTime& time, uint32_t timeScale, const MediaTime& roundingMargin)
 {
     m_roundedTimestampOffset = roundTowardsTimeScaleWithRoundingMargin(time, timeScale, roundingMargin);

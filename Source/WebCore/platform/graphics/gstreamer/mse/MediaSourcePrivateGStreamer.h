@@ -57,6 +57,7 @@ public:
     virtual ~MediaSourcePrivateGStreamer();
 
     RefPtr<MediaPlayerPrivateInterface> player() const final;
+    RefPtr<MediaPlayerPrivateGStreamerMSE> platformPlayer() const;
 
     constexpr MediaPlatformType platformType() const final { return MediaPlatformType::GStreamer; }
 

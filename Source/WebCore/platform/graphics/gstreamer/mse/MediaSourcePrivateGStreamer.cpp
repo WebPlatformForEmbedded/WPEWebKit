@@ -99,6 +99,11 @@ RefPtr<MediaPlayerPrivateInterface> MediaSourcePrivateGStreamer::player() const
     return &m_playerPrivate;
 }
 
+RefPtr<MediaPlayerPrivateGStreamerMSE> MediaSourcePrivateGStreamer::platformPlayer() const
+{
+    return &m_playerPrivate;
+}
+
 void MediaSourcePrivateGStreamer::durationChanged(const MediaTime& duration)
 {
     ASSERT(isMainThread());

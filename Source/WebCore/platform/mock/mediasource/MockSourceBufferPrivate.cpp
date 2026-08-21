@@ -169,6 +169,63 @@ Ref<MediaPromise> MockSourceBufferPrivate::appendInternal(Ref<SharedBuffer>&& da
     return MediaPromise::createAndResolve();
 }
 
+MockSourceBufferPrivate::MockTrackSampleSink::MockTrackSampleSink(MockSourceBufferPrivate& priv, MockTrack& track, TrackID trackID)
+    : m_trackID(trackID)
+    , m_track(track)
+    , m_private(priv)
+{
+}
+
+MockSourceBufferPrivate::MockTrack::MockTrack(MockSourceBufferPrivate& priv, TrackID trackID)
+    : innerSink(MockTrackSampleSink::create(priv, *this, trackID))
+    , activeSink(innerSink)
+{
+}
+
+void MockSourceBufferPrivate::notifyClientWhenReadyForMoreSamples(TrackID trackID)
+{
+    RefPtr<MockTrack> track = m_tracks.at(trackID);
+
+    track->activeSink->notifyWhenReadyForMoreSamples([weakThis = ThreadSafeWeakPtr { *this }, trackID] {
+        if (RefPtr protectedThis = weakThis.get())
+            protectedThis->provideMediaData(trackID);
+    });
+}
+
+bool MockSourceBufferPrivate::isReadyForMoreSamples(TrackID trackID)
+{
+    return m_tracks.at(trackID)->activeSink->isReadyForMoreSamples();
+}
+
+bool MockSourceBufferPrivate::MockTrackSampleSink::isReadyForMoreSamples()
+{
+    RefPtr<MockTrack> track = m_track.get();
+    return !track->maxQueueDepth || track->enqueuedSamples.size() < track->maxQueueDepth.value();
+}
+
+void MockSourceBufferPrivate::MockTrackSampleSink::notifyWhenReadyForMoreSamples(std::function<void()>&& callback)
+{
+    RefPtr<MockTrack> track = m_track.get();
+    track->readyForMoreSamplesCallback = WTFMove(callback);
+}
+
+void MockSourceBufferPrivate::flush(TrackID trackID)
+{
+    m_tracks.at(trackID)->activeSink->flush();
+}
+
+void MockSourceBufferPrivate::handleChangeInAlreadyEnqueuedContent(TrackID trackID, ChangeInAlreadyEnqueuedContent change)
+{
+    m_tracks.at(trackID)->activeSink->handleChangeInAlreadyEnqueuedContent(WTFMove(change));
+}
+
+void MockSourceBufferPrivate::MockTrackSampleSink::flush()
+{
+    RefPtr<MockTrack> track = m_track.get();
+    track->enqueuedSamples.clear();
+    track->minimumUpcomingPresentationTime = MediaTime::invalidTime();
+}
+
 void MockSourceBufferPrivate::didReceiveInitializationSegment(const MockInitializationBox& initBox)
 {
     SourceBufferPrivateClient::InitializationSegment segment;
@@ -176,6 +233,9 @@ void MockSourceBufferPrivate::didReceiveInitializationSegment(const MockInitiali
 
     for (auto it = initBox.tracks().begin(); it != initBox.tracks().end(); ++it) {
         const MockTrackBox& trackBox = *it;
+        TrackID trackID = trackBox.trackID();
+        if (!m_tracks.contains(trackID))
+            m_tracks.emplace(trackID, MockTrack::create(*this, trackID));
         if (trackBox.kind() == MockTrackBox::Video) {
             SourceBufferPrivateClient::InitializationSegment::VideoTrackInformation info;
             info.track = MockVideoTrackPrivate::create(trackBox);
@@ -206,19 +266,48 @@ void MockSourceBufferPrivate::resetParserStateInternal()
 {
 }
 
-Ref<SourceBufferPrivate::SamplesPromise> MockSourceBufferPrivate::enqueuedSamplesForTrackID(TrackID)
+Ref<SourceBufferPrivate::SamplesPromise> MockSourceBufferPrivate::enqueuedSamplesForTrackID(TrackID trackID)
 {
-    return SamplesPromise::createAndResolve(copyToVector(m_enqueuedSamples));
+    RefPtr<MockTrack> track = m_tracks.at(trackID);
+    return SamplesPromise::createAndResolve(copyToVector(track->enqueuedSamples));
 }
 
-MediaTime MockSourceBufferPrivate::minimumUpcomingPresentationTimeForTrackID(TrackID)
+MediaTime MockSourceBufferPrivate::minimumUpcomingPresentationTimeForTrackID(TrackID trackID)
 {
-    return m_minimumUpcomingPresentationTime;
+    RefPtr<MockTrack> track = m_tracks.at(trackID);
+    return track->minimumUpcomingPresentationTime;
 }
 
-void MockSourceBufferPrivate::setMaximumQueueDepthForTrackID(TrackID, uint64_t maxQueueDepth)
+void MockSourceBufferPrivate::setMaximumQueueDepthForTrackID(TrackID trackID, uint64_t maxQueueDepth)
 {
-    m_maxQueueDepth = maxQueueDepth;
+    RefPtr<MockTrack> track = m_tracks.at(trackID);
+    DEBUG_LOG(LOGIDENTIFIER, "New maximum queue depth: ", maxQueueDepth);
+    track->maxQueueDepth = maxQueueDepth;
+    // After the change we may be ready for more samples.
+    if (track->enqueuedSamples.size() >= track->maxQueueDepth)
+        return;
+    std::function<void()> readyForMoreSamplesCallback = std::exchange(track->readyForMoreSamplesCallback, std::function<void()>());
+    if (readyForMoreSamplesCallback)
+        readyForMoreSamplesCallback();
+}
+
+void MockSourceBufferPrivate::setSmoothSwitchStrategyForTrackID(TrackID trackID, const AtomString& strategy)
+{
+    // Currently the only supported option is "gop" (SmoothSwitchOnGOP).
+    // By default (if this method is never called), no smooth switch strategy is applied.
+    if (strategy != "gop"_s)
+        return; // Unsupported strategy.
+    RefPtr<MockTrack> track = m_tracks.at(trackID);
+    if (track->smoothSwitchStrategy == SmoothSwitchStrategy::Gop)
+        return; // Already configured
+    track->smoothSwitchStrategy = SmoothSwitchStrategy::Gop;
+    track->activeSink = SmoothSwitchOnGOP::create(*this, track->innerSink);
+}
+
+void MockSourceBufferPrivate::setRenderEndOfStreamAsSample(TrackID trackID, bool shouldRenderAsSample)
+{
+    RefPtr<MockTrack> track = m_tracks.at(trackID);
+    track->shouldRenderEndOfStreamAsSample = shouldRenderAsSample;
 }
 
 bool MockSourceBufferPrivate::canSetMinimumUpcomingPresentationTime(TrackID) const
@@ -226,14 +315,16 @@ bool MockSourceBufferPrivate::canSetMinimumUpcomingPresentationTime(TrackID) con
     return true;
 }
 
-void MockSourceBufferPrivate::setMinimumUpcomingPresentationTime(TrackID, const MediaTime& presentationTime)
+void MockSourceBufferPrivate::setMinimumUpcomingPresentationTime(TrackID trackID, const MediaTime& presentationTime)
 {
-    m_minimumUpcomingPresentationTime = presentationTime;
+    RefPtr<MockTrack> track = m_tracks.at(trackID);
+    track->minimumUpcomingPresentationTime = presentationTime;
 }
 
-void MockSourceBufferPrivate::clearMinimumUpcomingPresentationTime(TrackID)
+void MockSourceBufferPrivate::clearMinimumUpcomingPresentationTime(TrackID trackID)
 {
-    m_minimumUpcomingPresentationTime = MediaTime::invalidTime();
+    RefPtr<MockTrack> track = m_tracks.at(trackID);
+    track->minimumUpcomingPresentationTime = MediaTime::invalidTime();
 }
 
 bool MockSourceBufferPrivate::canSwitchToType(const ContentType& contentType)
@@ -244,9 +335,24 @@ bool MockSourceBufferPrivate::canSwitchToType(const ContentType& contentType)
     return MockMediaPlayerMediaSource::supportsType(parameters) != MediaPlayer::SupportsType::IsNotSupported;
 }
 
-void MockSourceBufferPrivate::enqueueSample(Ref<MediaSample>&& sample, TrackID)
+void MockSourceBufferPrivate::enqueueSample(Ref<MediaSample>&& sample, TrackID trackID)
 {
-    RefPtr mediaSource = mediaSourcePrivate();
+    RefPtr<MockTrack> track = m_tracks.at(trackID);
+    track->activeSink->enqueueSample(WTFMove(sample));
+}
+
+void MockSourceBufferPrivate::allSamplesInTrackEnqueued(TrackID trackID)
+{
+    RefPtr<MockTrack> track = m_tracks.at(trackID);
+    track->activeSink->allSamplesEnqueued();
+}
+
+void MockSourceBufferPrivate::MockTrackSampleSink::enqueueSample(Ref<MediaSample>&& sample)
+{
+    RefPtr sourceBufferPrivate = m_private.get();
+    if (!sourceBufferPrivate)
+        return;
+    RefPtr mediaSource = sourceBufferPrivate->mediaSourcePrivate();
     if (!mediaSource)
         return;
 
@@ -266,7 +372,22 @@ void MockSourceBufferPrivate::enqueueSample(Ref<MediaSample>&& sample, TrackID)
     if (box->isDelayed())
         mediaSource->incrementTotalFrameDelayBy(MediaTime(1, 1));
 
-    m_enqueuedSamples.append(toString(sample.get()));
+    RefPtr<MockTrack> track = sourceBufferPrivate->m_tracks.at(m_trackID);
+    track->enqueuedSamples.append(toString(sample.get()));
+}
+
+void MockSourceBufferPrivate::MockTrackSampleSink::allSamplesEnqueued()
+{
+    RefPtr sourceBufferPrivate = m_private.get();
+    if (!sourceBufferPrivate)
+        return;
+    RefPtr mediaSource = sourceBufferPrivate->mediaSourcePrivate();
+    if (!mediaSource)
+        return;
+
+    RefPtr<MockTrack> track = sourceBufferPrivate->m_tracks.at(m_trackID);
+    if (track->shouldRenderEndOfStreamAsSample)
+        track->enqueuedSamples.append("{(END OF STREAM)}"_s);
 }
 
 #if !RELEASE_LOG_DISABLED
