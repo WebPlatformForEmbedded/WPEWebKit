@@ -266,6 +266,17 @@ angle::Result TextureGL::setImageHelper(const gl::Context *context,
         (void)setBaseLevel(context, 0);
     }
 
+    // Texture parameters set by the application are only applied to the native texture in
+    // syncState(), so at this point the native texture may still have the default
+    // GL_TEXTURE_MIN_FILTER (GL_NEAREST_MIPMAP_LINEAR) and GL_TEXTURE_MAX_LEVEL (1000). Some
+    // drivers allocate storage for the full mipmap chain when level 0 is defined in that state,
+    // even if the mipmaps are never used. Set the native max level to 0 while defining level
+    // 0 so only that level is allocated. setMaxLevel() marks the max level as locally dirty,
+    // so syncState() restores the effective max level before the texture is used, and the driver
+    // reallocates the storage if more levels are defined later (e.g. generateMipmap).
+    if (level == 0 && mAppliedBaseLevel == 0 && getType() != gl::TextureType::_3D)
+        ANGLE_TRY(setMaxLevel(context, 0));
+
     if (nativegl::UseTexImage2D(getType()))
     {
         ASSERT(size.depth == 1);
