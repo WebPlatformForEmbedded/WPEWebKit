@@ -68,6 +68,10 @@ public:
     bool timeIsProgressing() const override;
     void notifyActiveSourceBuffersChanged() final;
 
+    bool canSuspendDataFlow() const final;
+    void suspendDataFlow() final;
+    void resumeDataFlow(RestorePosition) final;
+
     void sourceSetup(GstElement*) override;
 
     // return false to avoid false-positive "stalled" event - it should be soon addressed in the spec
@@ -125,6 +129,8 @@ private:
 
     void willSetPipelineToNull() final;
 
+    void resumeStreamingIfNeeded();
+
     RefPtr<MediaSourcePrivateGStreamer> m_mediaSourcePrivate;
     MediaTime m_mediaTimeDuration { MediaTime::invalidTime() };
     Vector<RefPtr<MediaSourceTrackGStreamer>> m_tracks;
@@ -135,6 +141,11 @@ private:
     MediaPlayer::NetworkState m_mediaSourceNetworkState = MediaPlayer::NetworkState::Empty;
 
     bool m_playbackStateChangedNotificationPending { false };
+
+    // After a data flow suspension, the WebKitMediaSrc streaming tasks are only restarted once the
+    // seek that resumes it has completed in WebKitMediaSrc and the SourceBuffers have re-enqueued
+    // the samples for the new position.
+    bool m_shouldResumeStreamingAfterSeek { false };
 };
 
 } // namespace WebCore

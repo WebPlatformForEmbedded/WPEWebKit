@@ -1813,3 +1813,6 @@ imported/w3c/web-platform-tests/css/cssom-view/scroll-behavior-smooth-positions.
 
 # webkit.org/b/276764 REGRESSION(280750@main) imported/w3c/web-platform-tests/websockets/basic-auth.any.html?wss regressed
 imported/w3c/web-platform-tests/websockets/basic-auth.any.html?wss [ Pass Failure ]
+
+# New WebKitGTK test that timeouts on mac-wk2, but might be considered WebKitGTK specific (webkit.org/b/332430)
+webkit.org/b/332430 media/video-buffering-policy-data-flow-suspension.html [ Skip ]

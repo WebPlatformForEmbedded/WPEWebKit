@@ -158,6 +158,7 @@ public:
     bool paused() const final;
     bool ended() const final;
     bool seeking() const override { return m_isSeeking; }
+    void setBufferingPolicy(MediaPlayer::BufferingPolicy) override;
     void seekToTarget(const SeekTarget&) override;
     void setRate(float) override;
     double rate() const final;
@@ -438,6 +439,18 @@ protected:
     void tearDown(bool clearMediaPlayer);
     virtual void willSetPipelineToNull() { }
 
+    // Data flow suspension, driven by setBufferingPolicy(). When the policy becomes purgeable, the pipeline
+    // is flushed and its data flow stopped, as soon as the client has paused it, it has prerolled and no
+    // seek is in flight. Data flow is resumed with a flushing seek when the policy goes back to non-purgeable
+    // (e.g. before play()) or when the client seeks.
+    enum class RestorePosition : bool { No, Yes };
+    void suspendDataFlowIfNeeded();
+    bool isPipelineReadyForDataFlowSuspension() const;
+    virtual bool canSuspendDataFlow() const;
+    virtual void suspendDataFlow();
+    // RestorePosition::No is only for seekToTarget(), where the seek requested by the client restores the position.
+    virtual void resumeDataFlow(RestorePosition);
+
     Ref<MainThreadNotifier<MainThreadNotification>> m_notifier;
     ThreadSafeWeakPtr<MediaPlayer> m_player;
     String m_referrer;
@@ -526,6 +539,9 @@ protected:
     GstSeekFlags m_seekFlags;
     bool m_ignoreErrors { false };
     Atomic<unsigned> m_queuedSyncErrors { 0 };
+
+    bool m_dataFlowSuspended { false };
+    MediaTime m_dataFlowSuspendedCurrentTime { MediaTime::invalidTime() };
 
     TrackIDHashMap<Ref<AudioTrackPrivateGStreamer>> m_audioTracks;
     TrackIDHashMap<Ref<VideoTrackPrivateGStreamer>> m_videoTracks;
@@ -782,6 +798,16 @@ private:
 
     RefPtr<GStreamerHolePunchHost> m_gstreamerHolePunchHost;
     Lock m_holePunchLock;
+
+    void resetDataFlowSuspension();
+
+    MediaPlayer::BufferingPolicy m_bufferingPolicy { MediaPlayer::BufferingPolicy::Default };
+    bool m_isDataFlowSuspensionPending { false };
+    // Whether the client paused this player (pause()) or never started it, as opposed to playback paused
+    // for buffering or a zero rate. m_isPaused doesn't track this in this class (see its FIXME).
+    bool m_isPausedByClient { true };
+    // The source that got FLUSH_START when suspending the data flow.
+    GRefPtr<GstElement> m_dataFlowSuspendedSource;
 };
 
 }
