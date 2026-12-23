@@ -33,6 +33,7 @@
 
 #if ENABLE(MEDIA_SOURCE)
 
+#include "ChangeInAlreadyEnqueuedContent.h"
 #include "InbandTextTrackPrivate.h"
 #include "MediaDescription.h"
 #include "MediaPlayer.h"
@@ -150,6 +151,8 @@ public:
     WEBCORE_EXPORT virtual Ref<SamplesPromise> enqueuedSamplesForTrackID(TrackID);
     virtual MediaTime minimumUpcomingPresentationTimeForTrackID(TrackID) { return MediaTime::invalidTime(); }
     virtual void setMaximumQueueDepthForTrackID(TrackID, uint64_t) { }
+    virtual void setSmoothSwitchStrategyForTrackID(TrackID, const AtomString&) { }
+    virtual void setRenderEndOfStreamAsSample(TrackID, bool) { }
 
 #if !RELEASE_LOG_DISABLED
     virtual const Logger& sourceBufferLogger() const = 0;
@@ -184,6 +187,7 @@ protected:
     virtual bool isActive() const { return m_isActive; }
     virtual bool isSeeking() const { return false; }
     virtual void flush(TrackID) { }
+    virtual void handleChangeInAlreadyEnqueuedContent(TrackID, ChangeInAlreadyEnqueuedContent);
     virtual void enqueueSample(Ref<MediaSample>&&, TrackID) { }
     virtual void allSamplesInTrackEnqueued(TrackID) { }
     virtual bool isReadyForMoreSamples(TrackID) { return false; }
@@ -235,6 +239,8 @@ private:
     bool hasTooManySamples() const;
     void iterateTrackBuffers(Function<void(TrackBuffer&)>&&);
     void iterateTrackBuffers(Function<void(const TrackBuffer&)>&&) const;
+
+    void flushTracksThatNeedReenqueueing();
 
     bool m_hasAudio { false };
     bool m_hasVideo { false };

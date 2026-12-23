@@ -1334,6 +1334,16 @@ void SourceBuffer::setMaximumQueueDepthForTrackID(TrackID trackID, uint64_t maxQ
     m_private->setMaximumQueueDepthForTrackID(trackID, maxQueueDepth);
 }
 
+void SourceBuffer::setSmoothSwitchStrategyForTrackID(TrackID trackID, const AtomString& strategy)
+{
+    m_private->setSmoothSwitchStrategyForTrackID(trackID, strategy);
+}
+
+void SourceBuffer::setRenderEndOfStreamAsSample(TrackID trackID, bool shouldRenderAsSample)
+{
+    return m_private->setRenderEndOfStreamAsSample(trackID, shouldRenderAsSample);
+}
+
 Ref<GenericPromise> SourceBuffer::setMaximumSourceBufferSize(uint64_t size)
 {
     m_maximumBufferSize = size;

@@ -142,23 +142,18 @@ void SourceBufferPrivateGStreamer::removedFromMediaSource()
 void SourceBufferPrivateGStreamer::flush(TrackID trackId)
 {
     ASSERT(isMainThread());
-
-    // This is only for on-the-fly reenqueues after appends. When seeking, the seek will do its own flush.
-
-    RefPtr mediaSource = m_mediaSource.get();
-    if (!mediaSource)
-        return;
-
+    // This is only for on-the-fly reenqueues after erasures. When seeking, the seek will do its own flush.
     ASSERT(m_tracks.contains(trackId));
     auto track = m_tracks[trackId];
-    if (!downcast<MediaSourcePrivateGStreamer>(mediaSource)->hasAllTracks()) {
-        GST_DEBUG_OBJECT(m_playerPrivate.pipeline(), "Source element has not emitted tracks yet, so we only need to clear the queue. trackId = '%" PRIu64 "'", track->id());
-        track->clearQueue();
-        return;
-    }
+    track->flush();
+}
 
-    GST_DEBUG_OBJECT(m_playerPrivate.pipeline(), "Source element has emitted tracks, let it handle the flush, which may cause a pipeline flush as well. trackId = '%" PRIu64 "'", track->id());
-    webKitMediaSrcFlush(m_playerPrivate.webKitMediaSrc(), track->id());
+void SourceBufferPrivateGStreamer::handleChangeInAlreadyEnqueuedContent(TrackID trackId, ChangeInAlreadyEnqueuedContent change)
+{
+    ASSERT(isMainThread());
+    ASSERT(m_tracks.contains(trackId));
+    auto track = m_tracks[trackId];
+    track->handleChangeInAlreadyEnqueuedContent(WTFMove(change));
 }
 
 void SourceBufferPrivateGStreamer::enqueueSample(Ref<MediaSample>&& sample, TrackID trackId)
@@ -176,7 +171,7 @@ void SourceBufferPrivateGStreamer::enqueueSample(Ref<MediaSample>&& sample, Trac
 
     ASSERT(m_tracks.contains(trackId));
     auto track = m_tracks[trackId];
-    track->enqueueObject(adoptGRef(GST_MINI_OBJECT(gstSample.leakRef())));
+    track->enqueueSample(WTFMove(sample));
 }
 
 bool SourceBufferPrivateGStreamer::isReadyForMoreSamples(TrackID trackId)
@@ -210,31 +205,35 @@ void SourceBufferPrivateGStreamer::allSamplesInTrackEnqueued(TrackID trackId)
     ASSERT(m_tracks.contains(trackId));
     auto track = m_tracks[trackId];
     GST_DEBUG_OBJECT(m_playerPrivate.pipeline(), "Enqueueing EOS for track '%" PRIu64 "'", track->id());
-    track->enqueueObject(adoptGRef(GST_MINI_OBJECT(gst_event_new_eos())));
+    track->allSamplesEnqueued();
 }
 
 bool SourceBufferPrivateGStreamer::precheckInitializationSegment(const InitializationSegment& segment)
 {
+    RefPtr mediaSource = downcast<MediaSourcePrivateGStreamer>(m_mediaSource.get());
+    RefPtr protectedPlayer = player();
+    ASSERT(mediaSource && protectedPlayer);
+
     for (auto& trackInfo : segment.videoTracks) {
         auto* videoTrackInfo = static_cast<VideoTrackPrivateGStreamer*>(trackInfo.track.get());
         GRefPtr<GstCaps> initialCaps = videoTrackInfo->initialCaps();
         ASSERT(initialCaps);
         if (!m_tracks.contains(videoTrackInfo->id()))
-            m_tracks.try_emplace(videoTrackInfo->id(), MediaSourceTrackGStreamer::create(TrackPrivateBaseGStreamer::TrackType::Video, videoTrackInfo->id(), WTFMove(initialCaps)));
+            m_tracks.try_emplace(videoTrackInfo->id(), MediaSourceTrackGStreamer::create(TrackPrivateBaseGStreamer::TrackType::Video, videoTrackInfo->id(), WTFMove(initialCaps), *this, mediaSource, protectedPlayer));
     }
     for (auto& trackInfo : segment.audioTracks) {
         auto* audioTrackInfo = static_cast<AudioTrackPrivateGStreamer*>(trackInfo.track.get());
         GRefPtr<GstCaps> initialCaps = audioTrackInfo->initialCaps();
         ASSERT(initialCaps);
         if (!m_tracks.contains(audioTrackInfo->id()))
-            m_tracks.try_emplace(audioTrackInfo->id(), MediaSourceTrackGStreamer::create(TrackPrivateBaseGStreamer::TrackType::Audio, audioTrackInfo->id(), WTFMove(initialCaps)));
+            m_tracks.try_emplace(audioTrackInfo->id(), MediaSourceTrackGStreamer::create(TrackPrivateBaseGStreamer::TrackType::Audio, audioTrackInfo->id(), WTFMove(initialCaps), *this, mediaSource, protectedPlayer));
     }
     for (auto& trackInfo : segment.textTracks) {
         auto* textTrackInfo = static_cast<InbandTextTrackPrivateGStreamer*>(trackInfo.track.get());
         GRefPtr<GstCaps> initialCaps = textTrackInfo->initialCaps();
         ASSERT(initialCaps);
         if (!m_tracks.contains(textTrackInfo->id()))
-            m_tracks.try_emplace(textTrackInfo->id(), MediaSourceTrackGStreamer::create(TrackPrivateBaseGStreamer::TrackType::Text, textTrackInfo->id(), WTFMove(initialCaps)));
+            m_tracks.try_emplace(textTrackInfo->id(), MediaSourceTrackGStreamer::create(TrackPrivateBaseGStreamer::TrackType::Text, textTrackInfo->id(), WTFMove(initialCaps), *this, mediaSource, protectedPlayer));
     }
 
     return true;
@@ -243,7 +242,7 @@ bool SourceBufferPrivateGStreamer::precheckInitializationSegment(const Initializ
 void SourceBufferPrivateGStreamer::processInitializationSegment(std::optional<InitializationSegment>&& segment)
 {
     if (RefPtr mediaSource = m_mediaSource.get(); mediaSource && segment)
-        static_cast<MediaSourcePrivateGStreamer*>(mediaSource.get())->startPlaybackIfHasAllTracks();
+        downcast<MediaSourcePrivateGStreamer>(mediaSource)->startPlaybackIfHasAllTracks();
 }
 
 void SourceBufferPrivateGStreamer::didReceiveAllPendingSamples()
@@ -420,6 +419,13 @@ void SourceBufferPrivateGStreamer::seekToTime(const MediaTime& time)
     m_seeking = false;
     // WebKit now has the samples to complete the seek and is about to enqueue them.
     SourceBufferPrivate::seekToTime(time);
+}
+
+RefPtr<MediaPlayerPrivateGStreamerMSE> SourceBufferPrivateGStreamer::player() const
+{
+    if (RefPtr mediaSource = m_mediaSource.get())
+        return downcast<MediaSourcePrivateGStreamer>(mediaSource)->platformPlayer();
+    return nullptr;
 }
 
 #undef GST_CAT_DEFAULT

@@ -27,6 +27,7 @@
 
 #if ENABLE(MEDIA_SOURCE)
 
+#include "ChangeInAlreadyEnqueuedContent.h"
 #include "MediaDescription.h"
 #include "MediaSample.h"
 #include "PlatformTimeRanges.h"
@@ -109,6 +110,9 @@ public:
     const PlatformTimeRanges& buffered() const { return m_buffered; }
     PlatformTimeRanges& buffered() { return m_buffered; }
     
+    void prepareChangeInAlreadyEnqueuedContent(const DecodeOrderSampleMap::MapType& erasedSamples);
+    std::optional<ChangeInAlreadyEnqueuedContent> takePreparedChangeInAlreadyEnqueuedContent();
+    
 #if !RELEASE_LOG_DISABLED
     void setLogger(const Logger&, const void*);
     const Logger& logger() const final { ASSERT(m_logger); return *m_logger.get(); }
@@ -142,6 +146,8 @@ private:
     MediaTime m_discontinuityTolerance;
     
     MediaTime m_roundedTimestampOffset { MediaTime::invalidTime() };
+    
+    std::optional<ChangeInAlreadyEnqueuedContent> m_changeInAlreadyEnqueuedContent;
     
 #if !RELEASE_LOG_DISABLED
     RefPtr<const Logger> m_logger;

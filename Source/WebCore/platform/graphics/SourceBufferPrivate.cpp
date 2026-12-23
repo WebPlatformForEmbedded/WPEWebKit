@@ -359,7 +359,10 @@ void SourceBufferPrivate::reenqueueMediaIfNeeded(const MediaTime& currentTime)
 
         if (trackBuffer.needsReenqueueing()) {
             DEBUG_LOG(LOGIDENTIFIER, "reenqueuing at time ", currentTime);
-            reenqueueMediaForTime(trackBuffer, trackID, currentTime);
+            // Flush has already been issued by flushTracksThatNeedReenqueueing()
+            // at the end of the operation that set needsReenqueueing (append /
+            // removeCodedFramesInternal). Skip the redundant flush here.
+            reenqueueMediaForTime(trackBuffer, trackID, currentTime, NeedsFlush::No);
         } else
             provideMediaData(trackBuffer, trackID);
     }
@@ -418,6 +421,7 @@ void SourceBufferPrivate::removeCodedFramesInternal(const MediaTime& start, cons
         // This step will be performed in SourceBuffer::sourceBufferPrivateBufferedChanged
     });
 
+    flushTracksThatNeedReenqueueing();
     reenqueueMediaIfNeeded(currentTime);
 
     // 4. If buffer full flag equals true and this object is ready to accept more bytes, then set the buffer full flag to false.
@@ -757,6 +761,19 @@ Ref<MediaPromise> SourceBufferPrivate::append(Ref<SharedBuffer>&& buffer)
         if (!protectedThis || !result)
             return OperationPromise::createAndReject(!result ? result.error() : PlatformMediaError::BufferRemoved);
 
+        // The overlap detection in didReceiveSample() may have triggered and marked some
+        // tracks as needing reenqueueing, in which case we need to have the port handle it,
+        // either via flush or some kind of smooth switch.
+        // It is important that this is handled before the append is complete so that in case
+        // of a flush it is processed ahead ahead of any subsequent play()/setRate() IPC
+        // dispatched in response to the readyState change.
+        for (auto& trackBufferPair : protectedThis->m_trackBufferMap) {
+            TrackID trackID = trackBufferPair.first;
+            TrackBuffer& trackBuffer = trackBufferPair.second;
+            if (auto contentChange = trackBuffer.takePreparedChangeInAlreadyEnqueuedContent())
+                handleChangeInAlreadyEnqueuedContent(trackID, WTFMove(contentChange).value());
+        }
+
         computeEvictionData();
 
         if (abortCount != m_abortCount)
@@ -780,6 +797,15 @@ Ref<MediaPromise> SourceBufferPrivate::append(Ref<SharedBuffer>&& buffer)
         return MediaPromise::all(promises).get();
     });
     return m_currentSourceBufferOperation.get();
+}
+
+void SourceBufferPrivate::handleChangeInAlreadyEnqueuedContent(TrackID trackID, ChangeInAlreadyEnqueuedContent)
+{
+    // The default behavior is to discard the previous set of not yet enqueued samples
+    // and to flush the renderer.
+    // Ports can override this method to perform various flushless smooth switch strategies
+    // instead, where they will continue processing a mix of old and new samples.
+    flush(trackID);
 }
 
 void SourceBufferPrivate::processPendingMediaSamples()
@@ -1181,8 +1207,10 @@ bool SourceBufferPrivate::processMediaSample(SourceBufferPrivateClient& client, 
             if (trackBuffer.highestEnqueuedPresentationTime().isValid() && currentTime < trackBuffer.highestEnqueuedPresentationTime() && (!hasAudio() || !m_shouldBypassAudioFlushOnSampleReplacement)) {
                 PlatformTimeRanges possiblyEnqueuedRanges(currentTime, trackBuffer.highestEnqueuedPresentationTime());
                 possiblyEnqueuedRanges.intersectWith(erasedRanges);
-                if (possiblyEnqueuedRanges.length())
+                if (possiblyEnqueuedRanges.length()) {
                     trackBuffer.setNeedsReenqueueing(true);
+                    trackBuffer.prepareChangeInAlreadyEnqueuedContent(dependentSamples);
+                }
             }
 
             erasedRanges.invert();
@@ -1416,6 +1444,21 @@ void SourceBufferPrivate::iterateTrackBuffers(Function<void(const TrackBuffer&)>
 {
     for (auto& pair : m_trackBufferMap)
         func(pair.second);
+}
+
+// Issue flushTrack IPCs now (still on m_dispatcher) for any track whose
+// renderer holds samples about to be re-enqueued. Done at the end of an
+// append (or removal) operation so the flush IPC reaches the renderer
+// queue before any play()/setRate() that the main thread may dispatch
+// in response to the resulting bufferedChanged/readyState notifications.
+void SourceBufferPrivate::flushTracksThatNeedReenqueueing()
+{
+    assertIsCurrent(m_dispatcher.get());
+    for (auto& trackBufferPair : m_trackBufferMap) {
+        TrackBuffer& trackBuffer = trackBufferPair.second;
+        if (trackBuffer.needsReenqueueing())
+            flush(trackBufferPair.first);
+    }
 }
 
 RefPtr<SourceBufferPrivateClient> SourceBufferPrivate::client() const
